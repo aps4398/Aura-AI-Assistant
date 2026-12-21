@@ -1,0 +1,9 @@
+# Python FastAPI Backend Reference (Local Desktop Deployments)
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-dotenv==1.0.1
+pydantic==2.10.5
+google-genai>=1.0.0
+websockets>=14.0
+httpx==0.28.1
+pytest==8.3.4

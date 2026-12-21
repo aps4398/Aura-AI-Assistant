@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Oxanium", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  --aura-bg: #030712;
+  --aura-surface: rgba(7, 14, 30, 0.88);
+  --aura-surface-elevated: rgba(11, 21, 43, 0.94);
+  --aura-border: rgba(56, 189, 248, 0.16);
+  --aura-border-strong: rgba(34, 211, 238, 0.34);
+  --aura-cyan: #22d3ee;
+  --aura-blue: #3b82f6;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--aura-bg);
+  font-family: var(--font-sans);
+  overflow: hidden;
+}
+
+/* Refined thin scrollbars for dark cockpit panel */
+.aura-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.aura-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.aura-scroll::-webkit-scrollbar-thumb {
+  background: rgba(56, 189, 248, 0.22);
+  border-radius: 999px;
+}
+
+.aura-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.42);
+}
+
+/* Sleek custom range sliders */
+input[type="range"].aura-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].aura-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #22d3ee;
+  border: 2px solid #040916;
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.5);
+  transition: transform 140ms ease;
+}
+
+input[type="range"].aura-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"].aura-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #22d3ee;
+  border: 2px solid #040916;
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.5);
+}
+
+/* Reduced motion safety */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
