@@ -89,7 +89,8 @@ export async function listAudioDevices(): Promise<AudioDeviceList> {
       outputs: devices.filter((d) => d.kind === "audiooutput"),
       supportsSinkSelection,
     };
-  } catch {
+  } catch (err) {
+    console.warn("[AURA] Failed to enumerate audio devices:", err);
     return { inputs: [], outputs: [], supportsSinkSelection: false };
   }
 }

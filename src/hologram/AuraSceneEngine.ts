@@ -5,8 +5,8 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 
-import portraitUrl from "../assets/images/aura_hologram_portrait_1797869575060.jpg";
 import {
+  AURA_VRM_PATH,
   AssistantExpression,
   AssistantState,
   AuraSettings,
@@ -18,37 +18,32 @@ import {
   createBeamConeMaterial,
   createDaisDiscMaterial,
   createParticleMaterial,
-  createPortraitHologramMaterial,
   createScanRingMaterial,
   getHologramPalette,
 } from "./shaders";
-import {
-  applyHologramLookToVrm,
-  LoadedVrmResult,
-  loadVrmModel,
-} from "../avatar/vrmLoader";
-import { VrmExpressionController } from "../avatar/expressionController";
+import { HologramEffects } from "./HologramEffects";
+import { LoadedVrmResult, loadVrmModel } from "../avatar/vrmLoader";
+import { AvatarController } from "../avatar/AvatarController";
 
 export interface SceneCallbacks {
   onAvatarModeChange: (mode: AvatarMode, info: VrmModelInfo | null) => void;
+  onAvatarLoadError: (message: string) => void;
   onWebGLFailure: (message: string) => void;
   onLipSyncFrame?: (frame: LipSyncFrame) => void;
 }
 
 const DAIS_TOP_Y = 0.22;
 const EQ_BAR_COUNT = 64;
-const MAX_PARTICLES = 420;
+const MAX_PARTICLES = 360;
 
-// Reusable module-scope math objects (zero GC in render loop)
-const _dummy = new THREE.Object3D();
-const _stateColor = new THREE.Color();
-const _targetStateColor = new THREE.Color();
-const _tintColor = new THREE.Color();
+// Reusable immutable color constant
+const NEUTRAL_RIM_COLOR = new THREE.Color(0xdbeafe);
 
 export class AuraSceneEngine {
   private container: HTMLElement;
   private callbacks: SceneCallbacks;
   private getLipSync: (dt: number) => LipSyncFrame;
+  private getMicLevel: () => number;
 
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
@@ -57,11 +52,11 @@ export class AuraSceneEngine {
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private isSoftwareGl = false;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
 
-  // Scene groups & holographic assets
-  private hologramRoot = new THREE.Group();
-  private portraitMesh!: THREE.Mesh;
-  private portraitMat!: THREE.ShaderMaterial;
+  // Holographic environment & platform groups
+  private hologramEffectsGroup = new THREE.Group();
+  private vrmPivot = new THREE.Group();
   private beamMat!: THREE.ShaderMaterial;
   private discMat!: THREE.ShaderMaterial;
   private scanRingMesh!: THREE.Mesh;
@@ -72,15 +67,21 @@ export class AuraSceneEngine {
   private outerRingGroup = new THREE.Group();
   private innerRingGroup = new THREE.Group();
   private accentRimLight!: THREE.PointLight;
+  private keyLight!: THREE.DirectionalLight;
+  private rimLight!: THREE.DirectionalLight;
   private daisGlowMat!: THREE.MeshBasicMaterial;
+  private floorHaloMesh!: THREE.Mesh;
 
-  // VRM avatar state
+  // Modular avatar & hologram systems
   private loadedVrm: LoadedVrmResult | null = null;
-  private vrmPivot = new THREE.Group();
   private vrmObjectUrl: string | null = null;
-  private expressionController = new VrmExpressionController();
+  private avatarController = new AvatarController();
+  private hologramEffects = new HologramEffects();
 
-  // Dynamic reactive state (updated via setters without re-mounting)
+  // Dynamic reactive state & instance-scoped scratch math (zero cross-instance collision)
+  private dummy = new THREE.Object3D();
+  private stateColor = new THREE.Color(0x22d3ee);
+  private targetStateColor = new THREE.Color(0x22d3ee);
   private settings: AuraSettings;
   private assistantState: AssistantState = "ready";
   private expressionHint: AssistantExpression = "neutral";
@@ -89,28 +90,33 @@ export class AuraSceneEngine {
   private pointerY = 0;
   private smoothedAudio = 0;
 
-  // Loop management
+  // Central animation timer & loop (THREE.Timer replaces deprecated THREE.Clock)
+  private timer = new THREE.Timer();
   private frameId = 0;
   private disposed = false;
-  private lastTime = 0;
   private elapsed = 0;
   private resizeObserver: ResizeObserver | null = null;
   private lastRenderTimestamp = 0;
 
-  // Camera reset target
-  private defaultCamPos = new THREE.Vector3(0, 1.38, 3.85);
-  private defaultTarget = new THREE.Vector3(0, 1.08, 0);
+  // Full-body camera framing (complete avatar + shoes + emitter dais visible)
+  private defaultCamPos = new THREE.Vector3(0, 1.24, 3.65);
+  private defaultTarget = new THREE.Vector3(0, 1.02, 0);
   private resettingCamera = false;
+  private handleControlsStart = (): void => {
+    this.resettingCamera = false;
+  };
 
   constructor(
     container: HTMLElement,
     initialSettings: AuraSettings,
     getLipSync: (dt: number) => LipSyncFrame,
-    callbacks: SceneCallbacks
+    callbacks: SceneCallbacks,
+    getMicLevel?: () => number
   ) {
     this.container = container;
     this.settings = { ...initialSettings };
     this.getLipSync = getLipSync;
+    this.getMicLevel = getMicLevel ?? (() => this.micLevel);
     this.callbacks = callbacks;
 
     this.init();
@@ -126,7 +132,8 @@ export class AuraSceneEngine {
       const gpu = String(gl.getParameter(param) || "");
       gl.getExtension("WEBGL_lose_context")?.loseContext();
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    } catch {
+    } catch (err) {
+      console.warn("[AURA] GPU renderer probe failed; using software fallback:", err);
       return true;
     }
   }
@@ -134,7 +141,6 @@ export class AuraSceneEngine {
   private init(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-
     this.isSoftwareGl = this.detectSoftwareGl();
 
     try {
@@ -143,16 +149,17 @@ export class AuraSceneEngine {
         alpha: true,
         powerPreference: "high-performance",
       });
-    } catch {
+    } catch (err) {
+      console.error("[AURA] WebGL initialization failed:", err);
       this.callbacks.onWebGLFailure(
-        "WebGL could not be initialized on this device. Ensure hardware acceleration is enabled."
+        "WebGL could not be initialized on this device. Please ensure hardware acceleration is enabled."
       );
       return;
     }
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.96;
     const dpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height);
@@ -168,111 +175,109 @@ export class AuraSceneEngine {
     canvas.addEventListener("webglcontextrestored", this.handleContextRestored, false);
     this.container.appendChild(canvas);
 
-    // Scene + atmospheric depth fog
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x030712, 0.085);
+    this.scene.fog = new THREE.FogExp2(0x030712, 0.07);
 
-    // Procedural studio environment map for anodized metals on the emitter dais
+    // Procedural studio reflections for natural eyes, skin highlights, and brushed metal dais
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    roomEnv.dispose();
     pmrem.dispose();
 
-    // Camera positioned cleanly for bust + full holographic dais framing
-    this.camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 60);
+    // Camera framed for full body + dais
+    this.camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 60);
     this.camera.position.copy(this.defaultCamPos);
 
-    // Smooth orbit controls
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.target.copy(this.defaultTarget);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
-    this.controls.minDistance = 2.0;
+    this.controls.minDistance = 1.15;
     this.controls.maxDistance = 6.2;
-    this.controls.minPolarAngle = Math.PI * 0.22;
+    this.controls.minPolarAngle = Math.PI * 0.18;
     this.controls.maxPolarAngle = Math.PI * 0.56;
-    this.controls.addEventListener("start", () => {
-      this.resettingCamera = false;
-    });
+    this.controls.addEventListener("start", this.handleControlsStart);
     this.controls.update();
 
     this.setupLighting();
     this.buildEmitterDais();
     this.buildHologramVolume();
-    this.buildPortraitFallback();
     this.buildParticles();
-    this.vrmPivot.position.set(0, DAIS_TOP_Y, 0);
-    this.hologramRoot.add(this.vrmPivot);
-    this.scene.add(this.hologramRoot);
 
-    // Selective/subtle UnrealBloom on hardware GPUs
+    this.vrmPivot.position.set(0, DAIS_TOP_Y, 0);
+    this.scene.add(this.hologramEffectsGroup);
+    this.scene.add(this.vrmPivot);
+
+    // Subtle UnrealBloom on hardware GPUs (skipped on software WebGL for smooth frame pacing)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        this.settings.bloomIntensity * 0.5,
-        0.48,
-        0.65
+        this.settings.bloomIntensity * 0.45,
+        0.46,
+        0.72
       );
       this.composer.addPass(this.bloomPass);
     }
 
-    // Attempt auto-load if user placed a VRM model at /models/aura.vrm
-    this.tryAutoLoadDefaultVrm();
-
-    // Events
     window.addEventListener("pointermove", this.handlePointerMove, { passive: true });
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
 
-    // Pre-warm shaders on hardware GPU
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
 
     this.applySettings(this.settings);
-    this.lastTime = performance.now();
+    this.loadDefaultAuraVrm();
+
+    this.timer.connect(document);
+    this.timer.reset();
     this.tick();
   }
 
   private setupLighting(): void {
-    // Cool hemisphere sky/floor fill
-    const hemi = new THREE.HemisphereLight(0x8be9fd, 0x0b1120, 0.7);
+    // Soft cool hemisphere ambient fill
+    const hemi = new THREE.HemisphereLight(0xcffafe, 0x0b1120, 0.68);
     this.scene.add(hemi);
 
-    // Key directional light (warm-neutral front-right for realistic facial depth on VRM models)
-    const keyLight = new THREE.DirectionalLight(0xeef6ff, 1.8);
-    keyLight.position.set(2.4, 3.8, 3.2);
+    // Warm-neutral studio key light positioned slightly forward-right for crisp realistic face shading
+    this.keyLight = new THREE.DirectionalLight(0xfff1e0, 1.48);
+    this.keyLight.position.set(2.1, 3.2, 3.4);
     if (!this.isSoftwareGl) {
-      keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(1024, 1024);
-      keyLight.shadow.bias = -0.0005;
-      keyLight.shadow.normalBias = 0.02;
+      this.keyLight.castShadow = true;
+      this.keyLight.shadow.mapSize.set(1024, 1024);
+      this.keyLight.shadow.bias = -0.0005;
+      this.keyLight.shadow.normalBias = 0.02;
     }
-    this.scene.add(keyLight);
+    this.scene.add(this.keyLight);
 
-    // Cyan rim backlight separating silhouette sharply from dark chamber
-    const rimLight = new THREE.DirectionalLight(0x22d3ee, 1.9);
-    rimLight.position.set(-2.2, 2.6, -2.8);
-    this.scene.add(rimLight);
+    // Subtle cool front-left fill to preserve natural cheek/eye depth without washing skin out
+    const fillLight = new THREE.DirectionalLight(0xbae6fd, 0.52);
+    fillLight.position.set(-2.4, 2.0, 2.4);
+    this.scene.add(fillLight);
 
-    // Subtle emitter uplight from holographic dais core
-    this.accentRimLight = new THREE.PointLight(0x22d3ee, 2.2, 6, 1.6);
-    this.accentRimLight.position.set(0, 0.35, 0.2);
+    // Cyan backlight rim separating hair and shoulders from the dark observatory chamber
+    this.rimLight = new THREE.DirectionalLight(0x22d3ee, 1.75);
+    this.rimLight.position.set(-1.6, 2.6, -2.6);
+    this.scene.add(this.rimLight);
+
+    // Emitter dais core uplight
+    this.accentRimLight = new THREE.PointLight(0x22d3ee, 1.75, 5.5, 1.5);
+    this.accentRimLight.position.set(0, 0.35, 0.25);
     this.scene.add(this.accentRimLight);
   }
 
-  /**
-   * Multi-part precision-machined 3D holographic emitter dais (dark anodized aluminum,
-   * brushed titanium collar, glowing emitter ring, orbital rings, and 64 audio-reactive bars).
-   */
   private buildEmitterDais(): void {
     const daisGroup = new THREE.Group();
 
     const darkMetalMat = new THREE.MeshStandardMaterial({
       color: 0x0b1325,
-      metalness: 0.85,
+      metalness: 0.86,
       roughness: 0.32,
     });
     const brushedCollarMat = new THREE.MeshStandardMaterial({
@@ -286,88 +291,81 @@ export class AuraSceneEngine {
       opacity: 0.85,
     });
 
-    // Lower chamfered base pedestal
-    const baseGeo = new THREE.CylinderGeometry(1.08, 1.24, 0.12, 64);
-    const baseMesh = new THREE.Mesh(baseGeo, darkMetalMat);
+    const baseMesh = new THREE.Mesh(new THREE.CylinderGeometry(1.04, 1.2, 0.12, 64), darkMetalMat);
     baseMesh.position.y = 0.06;
     baseMesh.receiveShadow = true;
     daisGroup.add(baseMesh);
 
-    // Mid stepped projector collar
-    const collarGeo = new THREE.CylinderGeometry(0.92, 1.03, 0.08, 64);
-    const collarMesh = new THREE.Mesh(collarGeo, brushedCollarMat);
+    const collarMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.99, 0.08, 64), brushedCollarMat);
     collarMesh.position.y = 0.15;
     daisGroup.add(collarMesh);
 
-    // Glowing cyan perimeter LED channel ring
-    const trimRingGeo = new THREE.TorusGeometry(0.93, 0.012, 16, 96);
-    const trimRing = new THREE.Mesh(trimRingGeo, this.daisGlowMat);
+    const trimRing = new THREE.Mesh(new THREE.TorusGeometry(0.89, 0.012, 16, 96), this.daisGlowMat);
     trimRing.rotation.x = Math.PI / 2;
     trimRing.position.y = 0.195;
     daisGroup.add(trimRing);
 
-    // Inner recessed emitter lens deck
-    const lensGeo = new THREE.CylinderGeometry(0.84, 0.86, 0.03, 64);
     const lensMesh = new THREE.Mesh(
-      lensGeo,
-      new THREE.MeshStandardMaterial({
-        color: 0x040b18,
-        metalness: 0.5,
-        roughness: 0.14,
-      })
+      new THREE.CylinderGeometry(0.81, 0.83, 0.03, 64),
+      new THREE.MeshStandardMaterial({ color: 0x040b18, metalness: 0.5, roughness: 0.14 })
     );
     lensMesh.position.y = 0.205;
+    lensMesh.receiveShadow = true;
     daisGroup.add(lensMesh);
 
-    // Custom GLSL holographic projection disc hovering flush above lens deck
-    const discGeo = new THREE.CircleGeometry(0.86, 72);
+    // Custom holographic projection disc flush on emitter deck
     this.discMat = createDaisDiscMaterial(this.settings.hologramTint);
-    const discMesh = new THREE.Mesh(discGeo, this.discMat);
+    const discMesh = new THREE.Mesh(new THREE.CircleGeometry(0.83, 72), this.discMat);
     discMesh.rotation.x = -Math.PI / 2;
     discMesh.position.y = DAIS_TOP_Y + 0.008;
     daisGroup.add(discMesh);
 
-    // Floor contact halo plane extending softly outward
-    const floorHaloGeo = new THREE.RingGeometry(1.18, 2.35, 64);
-    const floorHaloMat = new THREE.MeshBasicMaterial({
-      color: 0x0ea5e9,
-      transparent: true,
-      opacity: 0.06,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const floorHalo = new THREE.Mesh(floorHaloGeo, floorHaloMat);
-    floorHalo.rotation.x = -Math.PI / 2;
-    floorHalo.position.y = 0.004;
-    daisGroup.add(floorHalo);
+    // Floor ambient halo ring
+    this.floorHaloMesh = new THREE.Mesh(
+      new THREE.RingGeometry(1.14, 2.25, 64),
+      new THREE.MeshBasicMaterial({
+        color: 0x0ea5e9,
+        transparent: true,
+        opacity: 0.07,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    this.floorHaloMesh.rotation.x = -Math.PI / 2;
+    this.floorHaloMesh.position.y = 0.004;
+    daisGroup.add(this.floorHaloMesh);
 
-    // Counter-rotating floating orbital data rings
-    const outerArcGeo = new THREE.TorusGeometry(1.16, 0.007, 8, 96, Math.PI * 1.45);
-    const outerArc = new THREE.Mesh(outerArcGeo, this.daisGlowMat);
+    // Counter-rotating orbital rings
+    const outerArc = new THREE.Mesh(
+      new THREE.TorusGeometry(1.12, 0.0065, 8, 96, Math.PI * 1.45),
+      this.daisGlowMat
+    );
     outerArc.rotation.x = Math.PI / 2;
     this.outerRingGroup.add(outerArc);
 
     const outerArc2 = new THREE.Mesh(
-      new THREE.TorusGeometry(1.22, 0.004, 8, 96, Math.PI * 0.72),
+      new THREE.TorusGeometry(1.18, 0.004, 8, 96, Math.PI * 0.72),
       this.daisGlowMat
     );
     outerArc2.rotation.x = Math.PI / 2;
     outerArc2.rotation.z = Math.PI * 0.4;
     this.outerRingGroup.add(outerArc2);
-    this.outerRingGroup.position.y = 0.28;
-    daisGroup.add(this.outerRingGroup);
+    this.outerRingGroup.position.y = 0.27;
+    this.hologramEffectsGroup.add(this.outerRingGroup);
 
-    const innerArcGeo = new THREE.TorusGeometry(0.96, 0.005, 8, 96, Math.PI * 1.15);
-    const innerArc = new THREE.Mesh(innerArcGeo, this.daisGlowMat);
+    const innerArc = new THREE.Mesh(
+      new THREE.TorusGeometry(0.92, 0.005, 8, 96, Math.PI * 1.15),
+      this.daisGlowMat
+    );
     innerArc.rotation.x = Math.PI / 2;
     this.innerRingGroup.add(innerArc);
-    this.innerRingGroup.position.y = 0.36;
-    daisGroup.add(this.innerRingGroup);
+    this.innerRingGroup.position.y = 0.34;
+    this.hologramEffectsGroup.add(this.innerRingGroup);
 
-    // 64 audio-reactive frequency equalizer bars around the dais perimeter (InstancedMesh)
-    const barGeo = new THREE.BoxGeometry(0.022, 0.22, 0.022);
-    barGeo.translate(0, 0.11, 0);
+    // 64 audio-reactive frequency equalizer bars
+    const barGeo = new THREE.BoxGeometry(0.02, 0.2, 0.02);
+    barGeo.translate(0, 0.1, 0);
     const barMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
@@ -377,13 +375,13 @@ export class AuraSceneEngine {
     this.eqBars = new THREE.InstancedMesh(barGeo, barMat, EQ_BAR_COUNT);
     this.eqBars.frustumCulled = false;
     this.updateEqBars(new Float32Array(32), 0.04);
-    daisGroup.add(this.eqBars);
+    this.hologramEffectsGroup.add(this.eqBars);
 
     this.scene.add(daisGroup);
   }
 
   private updateEqBars(spectrum: Float32Array, idlePulse: number): void {
-    const radius = 0.99;
+    const radius = 0.96;
     const baseY = 0.205;
     for (let i = 0; i < EQ_BAR_COUNT; i++) {
       const angle = (i / EQ_BAR_COUNT) * Math.PI * 2;
@@ -395,46 +393,30 @@ export class AuraSceneEngine {
       const wave =
         0.08 +
         idlePulse * (0.5 + 0.5 * Math.sin(angle * 4 + this.elapsed * 2.2)) +
-        specVal * 1.65;
+        specVal * 1.6;
 
-      _dummy.position.set(Math.cos(angle) * radius, baseY, Math.sin(angle) * radius);
-      _dummy.rotation.set(0, -angle, 0);
-      _dummy.scale.set(1, Math.max(0.08, wave), 1);
-      _dummy.updateMatrix();
-      this.eqBars.setMatrixAt(i, _dummy.matrix);
+      this.dummy.position.set(Math.cos(angle) * radius, baseY, Math.sin(angle) * radius);
+      this.dummy.rotation.set(0, -angle, 0);
+      this.dummy.scale.set(1, Math.max(0.08, wave), 1);
+      this.dummy.updateMatrix();
+      this.eqBars.setMatrixAt(i, this.dummy.matrix);
     }
     this.eqBars.instanceMatrix.needsUpdate = true;
   }
 
   private buildHologramVolume(): void {
-    // Rising volumetric beam cone from emitter deck
-    const beamGeo = new THREE.CylinderGeometry(1.06, 0.78, 1.95, 48, 1, true);
+    const beamGeo = new THREE.CylinderGeometry(1.02, 0.75, 1.98, 48, 1, true);
     this.beamMat = createBeamConeMaterial(this.settings.hologramTint);
     const beamMesh = new THREE.Mesh(beamGeo, this.beamMat);
-    beamMesh.position.y = DAIS_TOP_Y + 0.96;
-    this.hologramRoot.add(beamMesh);
+    beamMesh.position.y = DAIS_TOP_Y + 0.98;
+    this.hologramEffectsGroup.add(beamMesh);
 
-    // Sweeping horizontal holographic scan ring
-    const scanGeo = new THREE.PlaneGeometry(1.9, 1.9);
+    const scanGeo = new THREE.PlaneGeometry(1.82, 1.82);
     this.scanRingMat = createScanRingMaterial(this.settings.hologramTint);
     this.scanRingMesh = new THREE.Mesh(scanGeo, this.scanRingMat);
     this.scanRingMesh.rotation.x = -Math.PI / 2;
     this.scanRingMesh.position.y = 1.0;
-    this.hologramRoot.add(this.scanRingMesh);
-  }
-
-  private buildPortraitFallback(): void {
-    const loader = new THREE.TextureLoader();
-    const tex = loader.load(portraitUrl);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-
-    // 3:4 portrait aspect matching generated image
-    const planeGeo = new THREE.PlaneGeometry(1.42, 1.89, 24, 32);
-    this.portraitMat = createPortraitHologramMaterial(tex, this.settings.hologramTint);
-    this.portraitMesh = new THREE.Mesh(planeGeo, this.portraitMat);
-    this.portraitMesh.position.set(0, DAIS_TOP_Y + 0.98, 0);
-    this.hologramRoot.add(this.portraitMesh);
+    this.hologramEffectsGroup.add(this.scanRingMesh);
   }
 
   private buildParticles(): void {
@@ -444,12 +426,12 @@ export class AuraSceneEngine {
     const phases = new Float32Array(MAX_PARTICLES);
 
     for (let i = 0; i < MAX_PARTICLES; i++) {
-      const r = 0.55 + Math.random() * 1.35;
+      const r = 0.52 + Math.random() * 1.25;
       const theta = Math.random() * Math.PI * 2;
       positions[i * 3] = Math.cos(theta) * r;
       positions[i * 3 + 1] = Math.random() * 3.0;
       positions[i * 3 + 2] = Math.sin(theta) * r;
-      scales[i] = 0.5 + Math.random() * 1.35;
+      scales[i] = 0.45 + Math.random() * 1.25;
       speeds[i] = 0.16 + Math.random() * 0.34;
       phases[i] = Math.random() * Math.PI * 2;
     }
@@ -464,30 +446,30 @@ export class AuraSceneEngine {
     this.particleMat = createParticleMaterial(this.settings.hologramTint);
     this.particleMat.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
     this.particlePoints = new THREE.Points(geo, this.particleMat);
-    this.hologramRoot.add(this.particlePoints);
+    this.hologramEffectsGroup.add(this.particlePoints);
   }
 
-  private async tryAutoLoadDefaultVrm(): Promise<void> {
+  public async loadDefaultAuraVrm(): Promise<void> {
+    this.callbacks.onAvatarModeChange("loading", null);
     try {
-      const res = await fetch("/models/aura.vrm", { method: "HEAD" });
-      if (!res.ok) return;
-      const contentType = res.headers.get("content-type") || "";
-      // Ignore Vite SPA fallback HTML responses
-      if (contentType.includes("text/html")) return;
-      await this.loadVrmFromUrl("/models/aura.vrm", "aura.vrm");
-    } catch {
-      // No default VRM file bundled; stay on holographic portrait projection cleanly
+      await this.loadVrmFromUrl(AURA_VRM_PATH, "aura.vrm", undefined, false);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? `Failed to load ${AURA_VRM_PATH}: ${err.message}`
+          : `Failed to load avatar model at ${AURA_VRM_PATH}.`;
+      this.callbacks.onAvatarLoadError(message);
+      this.callbacks.onAvatarModeChange("error", null);
     }
   }
 
   public async loadVrmFromFile(file: File): Promise<VrmModelInfo> {
     if (!file.name.toLowerCase().endsWith(".vrm")) {
-      throw new Error("Please select a valid .vrm avatar file (VRM 1.0 or VRM 0.x).");
+      throw new Error("Please select a valid .vrm avatar file.");
     }
     const objUrl = URL.createObjectURL(file);
     try {
-      const info = await this.loadVrmFromUrl(objUrl, file.name, file.size, true);
-      return info;
+      return await this.loadVrmFromUrl(objUrl, file.name, file.size, true);
     } catch (err) {
       URL.revokeObjectURL(objUrl);
       throw err;
@@ -504,20 +486,26 @@ export class AuraSceneEngine {
     if (this.disposed) {
       loaded.dispose();
       if (isObjectUrl) URL.revokeObjectURL(url);
-      throw new Error("Scene disposed during avatar loading.");
+      throw new Error("Scene disposed while loading model.");
     }
 
-    // Remove previous VRM cleanly
     this.clearVrmInternal();
-
     this.loadedVrm = loaded;
     if (isObjectUrl) this.vrmObjectUrl = url;
-    this.expressionController.attach(loaded.vrm);
 
-    // Offset inside vrmPivot so scaling expands from feet flush on the dais
+    // Bind modular avatar & non-destructive hologram systems
+    this.avatarController.attach(loaded.vrm, loaded.orientation);
+    this.hologramEffects.bindVrm(loaded);
+
+    // Offset inside vrmPivot so scaling expands symmetrically from feet flush on dais
     loaded.vrm.scene.position.y -= DAIS_TOP_Y;
     this.vrmPivot.add(loaded.vrm.scene);
-    this.portraitMesh.visible = false;
+
+    // Pre-warm shader programs after attaching onBeforeCompile hologram patches
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
     this.applySettings(this.settings);
     this.callbacks.onAvatarModeChange("vrm", loaded.info);
     return loaded.info;
@@ -528,7 +516,7 @@ export class AuraSceneEngine {
       this.vrmPivot.remove(this.loadedVrm.vrm.scene);
       this.loadedVrm.dispose();
       this.loadedVrm = null;
-      this.expressionController.attach(null);
+      this.avatarController.attach(null);
     }
     if (this.vrmObjectUrl) {
       URL.revokeObjectURL(this.vrmObjectUrl);
@@ -536,13 +524,11 @@ export class AuraSceneEngine {
     }
   }
 
-  public clearVrm(): void {
-    this.clearVrmInternal();
-    this.portraitMesh.visible = true;
-    this.callbacks.onAvatarModeChange("hologram-portrait", null);
-  }
-
-  public resetCamera(): void {
+  public resetAvatarPosition(): void {
+    this.vrmPivot.position.set(0, DAIS_TOP_Y, 0);
+    this.vrmPivot.rotation.set(0, 0, 0);
+    this.vrmPivot.scale.setScalar(this.settings.avatarScale);
+    this.avatarController.reset();
     this.resettingCamera = true;
   }
 
@@ -558,24 +544,48 @@ export class AuraSceneEngine {
     this.micLevel = Math.max(0, Math.min(1, level));
   }
 
+  public getAnimationStatus() {
+    return this.avatarController.getAnimationStatus();
+  }
+
+  public getAnimationDebugSnapshot() {
+    return this.avatarController.getDebugSnapshot();
+  }
+
+  public playAnimationClip(nameOrPath: string, loop = false) {
+    return this.avatarController.playAnimation(nameOrPath, {
+      loop,
+      forceRestart: true,
+      fadeDuration: 0.25,
+      timeScale: 1.0,
+    });
+  }
+
+  public returnAvatarToIdle(): void {
+    this.avatarController.returnToIdle();
+  }
+
   public applySettings(next: AuraSettings): void {
     this.settings = { ...next };
     const palette = getHologramPalette(next.hologramTint);
+    const holoOn = next.hologramEnabled;
 
-    if (this.portraitMat) {
-      this.portraitMat.uniforms.uOpacity.value = next.hologramOpacity;
-      this.portraitMat.uniforms.uGlow.value = next.glowIntensity;
-      this.portraitMat.uniforms.uPrimaryColor.value.copy(palette.primary);
-      this.portraitMat.uniforms.uSecondaryColor.value.copy(palette.secondary);
+    this.hologramEffectsGroup.visible = holoOn;
+    if (this.floorHaloMesh) {
+      this.floorHaloMesh.visible = holoOn;
+    }
+    if (this.rimLight) {
+      this.rimLight.intensity = holoOn ? 1.95 : 0.75;
+      this.rimLight.color.copy(holoOn ? palette.primary : NEUTRAL_RIM_COLOR);
+    }
+    if (this.discMat) {
+      this.discMat.uniforms.uGlow.value = holoOn ? next.glowIntensity : 0.18;
+      this.discMat.uniforms.uPrimary.value.copy(palette.primary);
+      this.discMat.uniforms.uSecondary.value.copy(palette.secondary);
     }
     if (this.beamMat) {
       this.beamMat.uniforms.uGlow.value = next.glowIntensity;
       this.beamMat.uniforms.uColor.value.copy(palette.primary);
-    }
-    if (this.discMat) {
-      this.discMat.uniforms.uGlow.value = next.glowIntensity;
-      this.discMat.uniforms.uPrimary.value.copy(palette.primary);
-      this.discMat.uniforms.uSecondary.value.copy(palette.secondary);
     }
     if (this.scanRingMat) {
       this.scanRingMat.uniforms.uGlow.value = next.glowIntensity;
@@ -589,22 +599,18 @@ export class AuraSceneEngine {
     }
     if (this.daisGlowMat) {
       this.daisGlowMat.color.copy(palette.primary);
+      this.daisGlowMat.opacity = holoOn ? 0.85 : 0.25;
     }
     if (this.bloomPass) {
-      this.bloomPass.strength = next.bloomIntensity * 0.5;
+      this.bloomPass.strength = holoOn ? next.bloomIntensity * 0.45 : 0;
     }
 
-    // Apply scale to avatar container (keeps dais size consistent and feet grounded)
-    if (this.portraitMesh) {
-      this.portraitMesh.scale.setScalar(next.avatarScale);
-      this.portraitMesh.position.y = DAIS_TOP_Y + 0.98 * next.avatarScale;
-    }
     this.vrmPivot.scale.setScalar(next.avatarScale);
 
-    // Adjust pixel ratio based on renderQuality setting on hardware GPUs
     if (this.renderer && !this.isSoftwareGl) {
       const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
-      const qFactor = next.renderQuality === "performance" ? 0.85 : next.renderQuality === "high" ? 1.0 : 0.92;
+      const qFactor =
+        next.renderQuality === "performance" ? 0.85 : next.renderQuality === "high" ? 1.0 : 0.92;
       this.renderer.setPixelRatio(Math.max(1, baseDpr * qFactor));
     }
   }
@@ -623,15 +629,9 @@ export class AuraSceneEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
-    if (this.composer) {
-      this.composer.setSize(width, height);
-    }
-    if (this.bloomPass) {
-      this.bloomPass.resolution.set(width, height);
-    }
-    if (this.particleMat) {
-      this.particleMat.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
-    }
+    if (this.composer) this.composer.setSize(width, height);
+    if (this.bloomPass) this.bloomPass.resolution.set(width, height);
+    if (this.particleMat) this.particleMat.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
   }
 
   private handleContextLost = (e: Event): void => {
@@ -641,7 +641,7 @@ export class AuraSceneEngine {
   };
 
   private handleContextRestored = (): void => {
-    this.lastTime = performance.now();
+    this.timer.reset();
     this.tick();
   };
 
@@ -682,7 +682,6 @@ export class AuraSceneEngine {
     if (this.disposed) return;
 
     const now = performance.now();
-    // Optional 30 FPS cap on hardware GPUs when configured by user
     if (!this.isSoftwareGl && this.settings.targetFps === 30) {
       if (now - this.lastRenderTimestamp < 31) {
         this.scheduleNextFrame();
@@ -691,88 +690,87 @@ export class AuraSceneEngine {
     }
     this.lastRenderTimestamp = now;
 
-    const dt = Math.min(0.1, Math.max(0.001, (now - this.lastTime) / 1000));
-    this.lastTime = now;
+    this.timer.update(now);
+    const dt = Math.min(0.1, Math.max(0.001, this.timer.getDelta()));
     this.elapsed += dt;
 
-    // Sample live audio lip-sync frame from AURA's voice output
+    // Sample live audio output lip-sync frame
     const lipSync = this.getLipSync(dt);
     this.callbacks.onLipSyncFrame?.(lipSync);
 
-    // Combine AURA speaking energy with subtle listening mic reactivity for environment rings
+    const liveMic = this.getMicLevel();
     const envAudio = lipSync.isSpeaking
       ? lipSync.volume
       : this.assistantState === "listening"
-      ? this.micLevel * 0.45
+      ? liveMic * 0.45
       : 0;
     this.smoothedAudio += (envAudio - this.smoothedAudio) * (1 - Math.exp(-14 * dt));
 
-    // Smooth state color shift (cyan=ready/speaking, sky-indigo=thinking, mint-cyan=listening, amber=error)
-    if (this.assistantState === "thinking") _targetStateColor.setHex(0x6366f1);
-    else if (this.assistantState === "listening") _targetStateColor.setHex(0x38bdf8);
-    else if (this.assistantState === "error") _targetStateColor.setHex(0xf59e0b);
-    else _targetStateColor.setHex(getHologramPalette(this.settings.hologramTint).primary.getHex());
+    // Smooth state tint transitions
+    if (this.assistantState === "thinking") this.targetStateColor.setHex(0x6366f1);
+    else if (this.assistantState === "listening") this.targetStateColor.setHex(0x38bdf8);
+    else if (this.assistantState === "greeting") this.targetStateColor.setHex(0x2dd4bf);
+    else if (this.assistantState === "emotional") this.targetStateColor.setHex(0xa78bfa);
+    else if (this.assistantState === "error") this.targetStateColor.setHex(0xf59e0b);
+    else this.targetStateColor.setHex(getHologramPalette(this.settings.hologramTint).primary.getHex());
 
-    _stateColor.lerp(_targetStateColor, 1 - Math.exp(-4 * dt));
-    _tintColor.copy(_stateColor);
+    this.stateColor.lerp(this.targetStateColor, 1 - Math.exp(-4 * dt));
 
-    // Update shaders
-    const animSpeed = 0.65 + this.settings.animationIntensity * 0.35;
-    this.portraitMat.uniforms.uTime.value = this.elapsed * animSpeed;
-    this.portraitMat.uniforms.uAudio.value = lipSync.isSpeaking ? lipSync.volume : 0;
-    this.portraitMat.uniforms.uSpeaking.value = lipSync.isSpeaking ? 1 : 0;
-    this.portraitMat.uniforms.uStateTint.value.copy(_stateColor);
-
-    this.beamMat.uniforms.uTime.value = this.elapsed;
-    this.beamMat.uniforms.uAudio.value = this.smoothedAudio;
+    // Update platform & holographic shaders
+    const holoOn = this.settings.hologramEnabled;
+    const animSpeed = this.settings.animationEnabled
+      ? 0.65 + this.settings.animationIntensity * 0.35
+      : 0.12;
 
     this.discMat.uniforms.uTime.value = this.elapsed;
     this.discMat.uniforms.uAudio.value = this.smoothedAudio;
 
-    this.scanRingMat.uniforms.uTime.value = this.elapsed;
-    this.scanRingMat.uniforms.uAudio.value = this.smoothedAudio;
-    this.scanRingMesh.position.y = DAIS_TOP_Y + 0.1 + ((this.elapsed * 0.42) % 1.85);
+    if (holoOn) {
+      this.beamMat.uniforms.uTime.value = this.elapsed;
+      this.beamMat.uniforms.uAudio.value = this.smoothedAudio;
 
-    this.particleMat.uniforms.uTime.value = this.elapsed;
-    this.particleMat.uniforms.uAudio.value = this.smoothedAudio;
+      this.scanRingMat.uniforms.uTime.value = this.elapsed;
+      this.scanRingMat.uniforms.uAudio.value = this.smoothedAudio;
+      this.scanRingMesh.position.y = DAIS_TOP_Y + 0.08 + ((this.elapsed * 0.38) % 1.72);
 
-    this.accentRimLight.color.copy(_stateColor);
-    this.accentRimLight.intensity = 1.9 + this.smoothedAudio * 2.2;
+      this.particleMat.uniforms.uTime.value = this.elapsed;
+      this.particleMat.uniforms.uAudio.value = this.smoothedAudio;
 
-    // Gentle orbital ring rotation
-    this.outerRingGroup.rotation.y = this.elapsed * 0.22 * animSpeed;
-    this.innerRingGroup.rotation.y = -this.elapsed * 0.36 * animSpeed;
-    this.innerRingGroup.position.y = 0.34 + Math.sin(this.elapsed * 1.4) * 0.02 + this.smoothedAudio * 0.05;
+      this.outerRingGroup.rotation.y = this.elapsed * 0.22 * animSpeed;
+      this.innerRingGroup.rotation.y = -this.elapsed * 0.36 * animSpeed;
+      this.innerRingGroup.position.y =
+        0.33 + Math.sin(this.elapsed * 1.4) * 0.018 + this.smoothedAudio * 0.04;
 
-    // Update 64 audio-reactive EQ bars
-    const idleWave = 0.06 + (this.assistantState === "thinking" ? 0.16 : 0.03);
-    this.updateEqBars(lipSync.spectrum, idleWave);
-
-    // Subtle holographic portrait parallax & speaking bob (fallback mode)
-    if (this.portraitMesh.visible) {
-      const targetRotY = this.pointerX * 0.065;
-      const targetRotX = this.pointerY * 0.025;
-      this.portraitMesh.rotation.y += (targetRotY - this.portraitMesh.rotation.y) * (1 - Math.exp(-3.5 * dt));
-      this.portraitMesh.rotation.x += (targetRotX - this.portraitMesh.rotation.x) * (1 - Math.exp(-3.5 * dt));
+      const idleWave = 0.05 + (this.assistantState === "thinking" ? 0.15 : 0.03);
+      this.updateEqBars(lipSync.spectrum, idleWave);
     }
 
-    // Update loaded VRM 1.0 avatar animation & lip sync
+    this.accentRimLight.color.copy(this.stateColor);
+    this.accentRimLight.intensity = holoOn ? 1.9 + this.smoothedAudio * 2.0 : 0.45;
+
+    // Update loaded VRM avatar animation, expressions, and lip sync
     if (this.loadedVrm) {
-      this.expressionController.update(
-        dt,
-        this.assistantState,
-        this.expressionHint,
+      this.avatarController.update(dt, {
+        state: this.assistantState,
+        emotionHint: this.expressionHint,
         lipSync,
-        this.settings.animationIntensity,
-        this.pointerX,
-        this.pointerY
-      );
-      applyHologramLookToVrm(
+        animationEnabled: this.settings.animationEnabled,
+        animationIntensity: this.settings.animationIntensity,
+        autoBlinkEnabled: this.settings.autoBlinkEnabled,
+        headMovementEnabled: this.settings.headMovementEnabled,
+        gesturesEnabled: this.settings.gesturesEnabled,
+        pointerX: this.pointerX,
+        pointerY: this.pointerY,
+      });
+
+      this.hologramEffects.update(
         this.loadedVrm,
-        _tintColor,
+        this.elapsed,
+        lipSync.isSpeaking ? lipSync.volume : this.smoothedAudio * 0.4,
+        this.stateColor,
+        holoOn,
         this.settings.hologramOpacity,
-        this.settings.glowIntensity,
-        lipSync.isSpeaking ? lipSync.volume : 0
+        this.settings.glowIntensity
       );
     }
 
@@ -804,8 +802,11 @@ export class AuraSceneEngine {
     window.clearTimeout(this.frameId);
     window.removeEventListener("pointermove", this.handlePointerMove);
     this.resizeObserver?.disconnect();
+    this.timer.dispose();
 
+    this.avatarController.dispose();
     this.clearVrmInternal();
+    this.controls?.removeEventListener("start", this.handleControlsStart);
     this.controls?.dispose();
 
     if (this.renderer) {
@@ -814,13 +815,35 @@ export class AuraSceneEngine {
       canvas.removeEventListener("webglcontextrestored", this.handleContextRestored);
     }
 
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
     this.scene?.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
-      if (mesh.geometry) mesh.geometry.dispose();
+      if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+        disposedGeos.add(mesh.geometry);
+        mesh.geometry.dispose();
+      }
       const mat = mesh.material;
-      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-      else if (mat) mat.dispose();
+      if (Array.isArray(mat)) {
+        mat.forEach((m) => {
+          if (!disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        });
+      } else if (mat && !disposedMats.has(mat)) {
+        disposedMats.add(mat);
+        mat.dispose();
+      }
     });
+
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
+    }
+    if (this.scene) {
+      this.scene.environment = null;
+    }
 
     this.composer?.dispose();
     this.renderer?.dispose();

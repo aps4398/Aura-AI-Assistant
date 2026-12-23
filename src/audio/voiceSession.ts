@@ -53,7 +53,6 @@ export class VoiceSessionManager {
   private isConnected = false;
   private isManualStop = false;
   private isSpeaking = false;
-  private turnEndedTimer: number | null = null;
 
   constructor(callbacks: VoiceSessionCallbacks) {
     this.callbacks = callbacks;
@@ -102,7 +101,9 @@ export class VoiceSessionManager {
       this.lipSync.attachAnalyser(this.outputAnalyser, this.outputCtx.sampleRate);
     }
     if (this.outputCtx.state === "suspended") {
-      await this.outputCtx.resume().catch(() => {});
+      await this.outputCtx.resume().catch((err) => {
+        console.warn("[AURA] Output AudioContext resume blocked:", err);
+      });
     }
     if (speakerDeviceId && speakerDeviceId !== "default") {
       await this.setSpeakerDevice(speakerDeviceId);
@@ -118,8 +119,8 @@ export class VoiceSessionManager {
     if (typeof ctxWithSink.setSinkId === "function") {
       try {
         await ctxWithSink.setSinkId(deviceId === "default" ? "" : deviceId);
-      } catch {
-        // Browser may block sink switching silently on unsupported devices
+      } catch (err) {
+        console.warn("[AURA] Speaker output selection unavailable:", err);
       }
     }
   }
@@ -130,8 +131,8 @@ export class VoiceSessionManager {
         src.onended = null;
         src.stop();
         src.disconnect();
-      } catch {
-        // Already stopped
+      } catch (err) {
+        console.debug("[AURA] Audio source already stopped:", err);
       }
     }
     this.activeSources.clear();
@@ -139,10 +140,6 @@ export class VoiceSessionManager {
       this.nextStartTime = this.outputCtx.currentTime;
     } else {
       this.nextStartTime = 0;
-    }
-    if (this.turnEndedTimer !== null) {
-      window.clearTimeout(this.turnEndedTimer);
-      this.turnEndedTimer = null;
     }
     this.isSpeaking = false;
     this.lipSync.reset();
@@ -318,7 +315,8 @@ export class VoiceSessionManager {
 
     try {
       this.ws = new WebSocket(wsUrl);
-    } catch {
+    } catch (err) {
+      console.error("[AURA] WebSocket initialization error:", err);
       this.stop();
       this.callbacks.onStateChange("error");
       this.callbacks.onError("Could not initialize real-time voice WebSocket connection.", "WS_ERROR");
@@ -346,7 +344,8 @@ export class VoiceSessionManager {
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(event.data));
-      } catch {
+      } catch (err) {
+        console.warn("[AURA] Ignored malformed WebSocket payload:", err);
         return;
       }
 
@@ -439,8 +438,16 @@ export class VoiceSessionManager {
     };
 
     this.ws.onclose = () => {
-      if (!this.isManualStop && this.isConnected) {
-        this.stop("offline");
+      if (!this.isManualStop) {
+        if (!this.isConnected) {
+          this.callbacks.onError(
+            "Unable to establish real-time voice session. Please try again.",
+            "WS_CLOSED_EARLY"
+          );
+          this.stop("error");
+        } else {
+          this.stop("offline");
+        }
       }
     };
   }
@@ -449,10 +456,13 @@ export class VoiceSessionManager {
     if (!this.micStream) return;
     try {
       this.inputCtx = new AudioContext({ sampleRate: INPUT_TARGET_RATE });
-    } catch {
+    } catch (err) {
+      console.warn("[AURA] 16kHz input AudioContext unsupported; falling back to default rate:", err);
       this.inputCtx = new AudioContext();
     }
-    this.inputCtx.resume().catch(() => {});
+    this.inputCtx.resume().catch((err) => {
+      console.warn("[AURA] Input AudioContext resume blocked:", err);
+    });
 
     this.micSource = this.inputCtx.createMediaStreamSource(this.micStream);
     // Use ScriptProcessorNode (4096 buffer) for universal cross-browser compatibility in iframes
@@ -519,7 +529,9 @@ export class VoiceSessionManager {
       this.micStream = null;
     }
     if (this.inputCtx) {
-      this.inputCtx.close().catch(() => {});
+      this.inputCtx.close().catch((err) => {
+        console.warn("[AURA] Input AudioContext close warning:", err);
+      });
       this.inputCtx = null;
     }
 
@@ -529,8 +541,8 @@ export class VoiceSessionManager {
           this.ws.send(JSON.stringify({ type: "stop" }));
         }
         this.ws.close();
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn("[AURA] WebSocket close warning:", err);
       }
       this.ws = null;
     }
@@ -541,7 +553,9 @@ export class VoiceSessionManager {
   public dispose(): void {
     this.stop("offline");
     if (this.outputCtx) {
-      this.outputCtx.close().catch(() => {});
+      this.outputCtx.close().catch((err) => {
+        console.warn("[AURA] Output AudioContext close warning:", err);
+      });
       this.outputCtx = null;
     }
     this.outputGain = null;

@@ -11,7 +11,8 @@ async function parseError(res: Response): Promise<string> {
   try {
     const data = (await res.json()) as { error?: string; message?: string };
     return data.error || data.message || `Request failed with status ${res.status}.`;
-  } catch {
+  } catch (err) {
+    console.warn("[AURA] Non-JSON error response received:", err);
     return `Request failed with status ${res.status}.`;
   }
 }

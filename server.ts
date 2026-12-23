@@ -49,7 +49,7 @@ function ensureClients(): {
   if (!apiKey) {
     throw Object.assign(
       new Error(
-        "Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets."
+        "AURA AI voice and chat service credentials are not configured on the server."
       ),
       { status: 503, code: "MISSING_API_KEY" }
     );
@@ -74,29 +74,29 @@ function ensureClients(): {
   return { ai: sharedAi, live: liveAi, audio: audioAi };
 }
 
-// Supported models registry (only current, valid models)
+// Supported models registry (neutral AURA AI labels in UI; internal model IDs preserved)
 const SUPPORTED_MODELS = [
   {
     id: "gemini-4-live",
-    label: "Gemini 4 Live",
+    label: "AURA Voice Realtime",
     mode: "voice",
-    description: "Real-time bidirectional native audio & low-latency dialogue",
+    description: "Real-time bidirectional voice & low-latency dialogue",
   },
   {
     id: "gemini-helium",
-    label: "Gemini Helium",
+    label: "AURA Core",
     mode: "text",
     description: "Fast intelligent conversational text responses",
   },
   {
     id: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash Lite",
+    label: "AURA Core Lite",
     mode: "text",
     description: "Ultra-low latency lightweight text assistant",
   },
   {
     id: "gemini-3.8-flash-lite-tts",
-    label: "Gemini 3.8 Flash Lite TTS",
+    label: "AURA Speech Engine",
     mode: "tts",
     description: "Natural 24kHz speech synthesis for typed responses",
   },
@@ -208,12 +208,12 @@ function formatUpstreamError(err: unknown): {
   if (raw?.code === "MISSING_API_KEY") {
     return { status: 503, code: "MISSING_API_KEY", message: msg };
   }
-  if (/API_KEY_INVALID|invalid api key/i.test(msg) || statusNum === 400 && /key/i.test(msg)) {
+  if (/API_KEY_INVALID|invalid api key/i.test(msg) || (statusNum === 400 && /key/i.test(msg))) {
     return {
       status: 400,
       code: "API_KEY_INVALID",
       message:
-        "The configured Gemini API key was rejected. Please check it in Settings > Secrets.",
+        "Server credentials were rejected. Please check your configuration in Settings > Secrets.",
     };
   }
   if (/PERMISSION_DENIED/i.test(msg) || statusNum === 403) {
@@ -221,7 +221,7 @@ function formatUpstreamError(err: unknown): {
       status: 403,
       code: "PERMISSION_DENIED",
       message:
-        "Gemini API access was denied for the current key. Please verify permissions in Settings > Secrets.",
+        "AI service access was denied for the current credentials. Please verify Settings > Secrets.",
     };
   }
   if (/RESOURCE_EXHAUSTED|quota/i.test(msg) || statusNum === 429) {
@@ -229,14 +229,14 @@ function formatUpstreamError(err: unknown): {
       status: 429,
       code: "RESOURCE_EXHAUSTED",
       message:
-        "Gemini API quota has been reached. Please wait briefly or switch to a higher-tier key in Settings > Secrets.",
+        "Usage quota has been reached. Please wait briefly or update your service tier in Settings > Secrets.",
     };
   }
   if (/NOT_FOUND/i.test(msg) || statusNum === 404) {
     return {
       status: 404,
       code: "MODEL_NOT_FOUND",
-      message: "The requested Gemini model is unavailable. Select a supported model in Settings.",
+      message: "The selected intelligence profile is unavailable. Choose another profile in Settings.",
     };
   }
   return {
@@ -304,14 +304,14 @@ function buildLiveTools(isThinkingMode: boolean): FunctionDeclaration[] {
     {
       name: "set_assistant_expression",
       description:
-        "Changes AURA's facial expression on the 3D avatar to match the emotional tone of the conversation.",
+        "Changes AURA AI's facial expression on the 3D avatar to match the emotional tone of the conversation.",
       ...maybeNonBlocking,
       parameters: {
         type: Type.OBJECT,
         properties: {
           expression: {
             type: Type.STRING,
-            description: "Expression preset: neutral, happy, thinking, listening, or surprised.",
+            description: "Expression preset: neutral, happy, sad, angry, relaxed, thinking, listening, or surprised.",
           },
         },
         required: ["expression"],
@@ -359,7 +359,16 @@ function executeToolCall(
     }
   }
   if (name === "set_assistant_expression") {
-    const allowed = new Set(["neutral", "happy", "thinking", "listening", "surprised"]);
+    const allowed = new Set([
+      "neutral",
+      "happy",
+      "sad",
+      "angry",
+      "relaxed",
+      "thinking",
+      "listening",
+      "surprised",
+    ]);
     const rawExpr = typeof args.expression === "string" ? args.expression.toLowerCase() : "neutral";
     const expression = allowed.has(rawExpr) ? rawExpr : "neutral";
     if (clientWs.readyState === WebSocket.OPEN) {
@@ -394,6 +403,13 @@ async function startServer() {
   const app = express();
   app.disable("x-powered-by");
   app.use(applySecurityHeaders);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const lower = req.path.toLowerCase();
+    if (lower.endsWith(".vrm") || lower.endsWith(".vrma")) {
+      res.setHeader("Content-Type", "model/gltf-binary");
+    }
+    next();
+  });
   app.use(express.json({ limit: "2mb" }));
 
   // --- Health & Metadata ---
@@ -401,7 +417,8 @@ async function startServer() {
     const configured = Boolean(getApiKey());
     res.json({
       status: "ok",
-      service: "AURA Backend",
+      service: "AURA AI",
+      aiConfigured: configured,
       geminiConfigured: configured,
       activeSessions: activeSessions.size,
       uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000),
@@ -492,7 +509,7 @@ async function startServer() {
       const reply = interaction.output_text?.trim() || "";
       if (!reply) {
         res.status(502).json({
-          error: "Gemini returned an empty response. Please try again.",
+          error: "AURA AI returned an empty response. Please try again.",
           code: "EMPTY_RESPONSE",
         });
         return;

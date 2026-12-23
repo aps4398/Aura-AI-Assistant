@@ -1,0 +1,311 @@
+{
+  "model": "assets/model/aura.vrm",
+  "animations": {
+    "neutral": [
+      "animations/FullBody.vrma",
+      "animations/Relax.vrma",
+      "animations/Sleepy.vrma",
+      "animations/LookAround.vrma",
+      "animations/Pose.vrma",
+      "animations/Thinking.vrma",
+      "animations/Greeting.vrma"
+    ],
+    "admiration": [
+      "animations/Clapping.vrma",
+      "animations/Wave.vrma"
+    ],
+    "amusement": [
+      "animations/Spin.vrma",
+      "animations/Squat.vrma"
+    ],
+    "excitement": [
+      "animations/Jump.vrma",
+      "animations/Spin.vrma"
+    ],
+    "joy": [
+      "animations/Jump.vrma",
+      "animations/Peace.vrma",
+      "animations/Spin.vrma"
+    ],
+    "optimism": [
+      "animations/Peace.vrma",
+      "animations/Pose.vrma"
+    ],
+    "pride": [
+      "animations/Pose.vrma",
+      "animations/FullBody.vrma"
+    ],
+    "approval": [
+      "animations/Clapping.vrma",
+      "animations/Peace.vrma"
+    ],
+    "caring": [
+      "animations/Greeting.vrma"
+    ],
+    "desire": [
+      "animations/Blush.vrma"
+    ],
+    "gratitude": [
+      "animations/Greeting.vrma",
+      "animations/Clapping.vrma"
+    ],
+    "love": [
+      "animations/Blush.vrma",
+      "animations/Peace.vrma"
+    ],
+    "relief": [
+      "animations/Relax.vrma"
+    ],
+    "confusion": [
+      "animations/Thinking.vrma"
+    ],
+    "curiosity": [
+      "animations/LookAround.vrma",
+      "animations/Thinking.vrma"
+    ],
+    "embarrassment": [
+      "animations/Blush.vrma"
+    ],
+    "fear": [
+      "animations/Surprised.vrma",
+      "animations/LookAround.vrma"
+    ],
+    "nervousness": [
+      "animations/LookAround.vrma"
+    ],
+    "realization": [
+      "animations/Surprised.vrma",
+      "animations/Thinking.vrma"
+    ],
+    "surprise": [
+      "animations/Surprised.vrma"
+    ],
+    "disappointment": [
+      "animations/Sad.vrma"
+    ],
+    "grief": [
+      "animations/Sad.vrma"
+    ],
+    "remorse": [
+      "animations/Sad.vrma"
+    ],
+    "sadness": [
+      "animations/Sad.vrma",
+      "animations/Goodbye.vrma",
+      "animations/Sleepy.vrma"
+    ],
+    "anger": [
+      "animations/Angry.vrma",
+      "animations/Shoot.vrma"
+    ],
+    "annoyance": [
+      "animations/Angry.vrma"
+    ],
+    "disapproval": [
+      "animations/Angry.vrma"
+    ],
+    "disgust": [
+      "animations/Angry.vrma"
+    ]
+  },
+  "idle": {
+    "basePose": true,
+    "armDrop": 72,
+    "armForward": 7,
+    "elbow": 10,
+    "handCurl": 0.35,
+    "breath": {
+      "period": 4.2,
+      "amount": 1
+    },
+    "sway": {
+      "period": 9.7,
+      "amount": 1
+    },
+    "drift": {
+      "amount": 1
+    },
+    "plantFeet": true,
+    "crouch": 0.006
+  },
+  "thinking": [
+    "animations/LookAround.vrma",
+    "animations/Thinking.vrma"
+  ],
+  "talking": {
+    "enabled": true,
+    "intensity": 1,
+    "speed": 1
+  },
+  "animation": {
+    "crossFadeDuration": 1,
+    "idleBackToBack": false
+  },
+  "transform": {
+    "position": [
+      0.082,
+      0,
+      -0.013
+    ],
+    "rotation": [
+      0,
+      -180,
+      0
+    ],
+    "scale": 1
+  },
+  "background": null,
+  "backgroundTransform": {
+    "position": [
+      3.052,
+      -0.012,
+      -3.203
+    ],
+    "rotation": [
+      0,
+      -36,
+      0
+    ],
+    "scale": 1
+  },
+  "backgroundImage": "assets/background-image/alpine-boardwalk.webp",
+  "backdrop": "#000000",
+  "lighting": {
+    "environment": true,
+    "ambientIntensity": 1.2,
+    "directionalIntensity": 1.6,
+    "directionalPosition": [
+      1,
+      1.5,
+      1
+    ]
+  },
+  "expressions": {
+    "admiration": {
+      "face": "happy",
+      "weight": 0.7
+    },
+    "amusement": {
+      "face": "happy",
+      "weight": 0.7
+    },
+    "excitement": {
+      "face": "happy",
+      "weight": 0.7
+    },
+    "joy": {
+      "face": "happy",
+      "weight": 0.7
+    },
+    "optimism": {
+      "face": "happy",
+      "weight": 0.7
+    },
+    "pride": {
+      "face": "happy",
+      "weight": 0.7
+    },
+    "approval": {
+      "face": "relaxed",
+      "weight": 0.7
+    },
+    "caring": {
+      "face": "relaxed",
+      "weight": 0.7
+    },
+    "desire": {
+      "face": "relaxed",
+      "weight": 0.7
+    },
+    "gratitude": {
+      "face": "relaxed",
+      "weight": 0.7
+    },
+    "love": {
+      "face": "relaxed",
+      "weight": 0.7
+    },
+    "relief": {
+      "face": "relaxed",
+      "weight": 0.7
+    },
+    "confusion": {
+      "face": "surprised",
+      "weight": 0.7
+    },
+    "curiosity": {
+      "face": "surprised",
+      "weight": 0.7
+    },
+    "embarrassment": {
+      "face": "surprised",
+      "weight": 0.7
+    },
+    "fear": {
+      "face": "surprised",
+      "weight": 0.7
+    },
+    "nervousness": {
+      "face": "surprised",
+      "weight": 0.7
+    },
+    "realization": {
+      "face": "surprised",
+      "weight": 0.7
+    },
+    "surprise": {
+      "face": "surprised",
+      "weight": 0.7
+    },
+    "disappointment": {
+      "face": "sad",
+      "weight": 0.7
+    },
+    "grief": {
+      "face": "sad",
+      "weight": 0.7
+    },
+    "remorse": {
+      "face": "sad",
+      "weight": 0.7
+    },
+    "sadness": {
+      "face": "sad",
+      "weight": 0.7
+    },
+    "anger": {
+      "face": "angry",
+      "weight": 0.7
+    },
+    "annoyance": {
+      "face": "angry",
+      "weight": 0.7
+    },
+    "disapproval": {
+      "face": "angry",
+      "weight": 0.7
+    },
+    "disgust": {
+      "face": "angry",
+      "weight": 0.7
+    }
+  },
+  "autoBlink": true,
+  "lookAt": {
+    "enabled": true
+  },
+  "camera": {
+    "position": [
+      0.288,
+      1.521,
+      3.486
+    ],
+    "target": [
+      -0.054,
+      1.185,
+      -0.012
+    ],
+    "fov": 48
+  },
+  "zoom": 1
+}

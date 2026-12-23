@@ -1,0 +1,7 @@
+{
+  "title": "aura",
+  "tagline": "aura, animated",
+  "description": "This mini-app is designed to be used as an animated character background",
+  "iconUri": "icon.jpg",
+  "backgroundImgUri": "bg.jpg"
+}

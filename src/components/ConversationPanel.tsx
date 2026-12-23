@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Plus, Trash2 } from "lucide-react";
+import { Check, Copy, Plus, Trash2, X } from "lucide-react";
 import {
   AssistantState,
   ConversationMessage,
   LipSyncFrame,
   QUICK_ACTIONS,
+  mapAssistantStateToDisplay,
 } from "../types/aura";
 import { WaveformVisualizer } from "./WaveformVisualizer";
 
@@ -18,6 +19,7 @@ interface ConversationPanelProps {
   onQuickPrompt: (prompt: string) => void;
   onClearHistory: () => void;
   onNewConversation: () => void;
+  onCloseMobile?: () => void;
   isBusy: boolean;
 }
 
@@ -38,31 +40,46 @@ export function ConversationPanel({
   onQuickPrompt,
   onClearHistory,
   onNewConversation,
+  onCloseMobile,
   isBusy,
 }: ConversationPanelProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
+    if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length, liveInputDraft, liveOutputDraft]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
-      window.setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      // Clipboard blocked in restricted frames
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedId(null);
+        copyTimerRef.current = null;
+      }, 1600);
+    } catch (err) {
+      console.warn("[AURA] Clipboard copy unavailable in this browser context:", err);
     }
   };
 
+  const displayStatus = mapAssistantStateToDisplay(state);
+
   return (
-    <aside className="flex flex-col h-full bg-[#060c1b]/92 border-l border-cyan-400/14 overflow-hidden">
-      {/* Panel header */}
+    <aside className="flex flex-col h-full bg-[#060c1b]/94 border-l border-cyan-400/14 overflow-hidden">
       <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-b border-cyan-400/12 shrink-0">
         <div className="min-w-0">
           <h2
@@ -72,7 +89,7 @@ export function ConversationPanel({
             Conversation
           </h2>
           <p className="text-[11px] text-slate-400 truncate">
-            Active session · Saved in browser
+            AURA AI · Saved in browser
           </p>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -94,25 +111,27 @@ export function ConversationPanel({
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              className="lg:hidden inline-flex items-center justify-center w-7 h-7 text-slate-400 hover:text-slate-100 rounded-md transition-colors cursor-pointer"
+              aria-label="Close conversation panel"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Voice activity strip */}
+      {/* Live audio activity monitor */}
       <div className="px-5 py-2.5 border-b border-cyan-400/10 bg-[#040814]/65 shrink-0">
         <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-          <span className="capitalize">
-            {state === "speaking"
-              ? "AURA speaking"
-              : state === "listening"
-              ? "Listening for voice"
-              : state === "thinking"
-              ? "Processing response"
-              : state === "connecting"
-              ? "Establishing live audio"
-              : "Voice standby"}
+          <span className="font-mono tracking-wider text-[10px] text-cyan-200/85">
+            {displayStatus}
           </span>
           <span className="font-mono text-[10px] tabular-nums text-slate-500">
-            24 kHz PCM
+            {state === "speaking" ? "Audio Sync Active" : "Awaiting Audio"}
           </span>
         </div>
         <WaveformVisualizer
@@ -122,7 +141,7 @@ export function ConversationPanel({
         />
       </div>
 
-      {/* Message stream */}
+      {/* Messages */}
       <div
         ref={scrollRef}
         className="flex-1 overflow-y-auto aura-scroll px-5 py-4 space-y-4"
@@ -149,7 +168,7 @@ export function ConversationPanel({
             >
               <div className="flex items-center gap-2 text-[11px] text-slate-400 px-0.5">
                 <span className={isUser ? "text-slate-300 font-medium" : "text-cyan-300 font-medium"}>
-                  {isUser ? "You" : "AURA"}
+                  {isUser ? "You" : "AURA AI"}
                 </span>
                 <span aria-hidden="true" className="text-slate-600">
                   ·
@@ -184,7 +203,6 @@ export function ConversationPanel({
           );
         })}
 
-        {/* Live streaming user transcript draft */}
         {liveInputDraft && (
           <div className="flex flex-col gap-1 items-end">
             <div className="text-[11px] text-slate-400 px-0.5">You · speaking</div>
@@ -194,10 +212,9 @@ export function ConversationPanel({
           </div>
         )}
 
-        {/* Live streaming AURA transcript draft */}
         {liveOutputDraft && (
           <div className="flex flex-col gap-1 items-start">
-            <div className="text-[11px] text-cyan-300 px-0.5">AURA · responding</div>
+            <div className="text-[11px] text-cyan-300 px-0.5">AURA AI · responding</div>
             <div className="max-w-[92%] rounded-xl px-3.5 py-2.5 text-[13.5px] leading-relaxed bg-[#0c162d]/75 border border-cyan-400/25 text-slate-100">
               {liveOutputDraft}
             </div>
@@ -205,9 +222,7 @@ export function ConversationPanel({
         )}
 
         {state === "thinking" && !liveOutputDraft && (
-          <div className="text-xs text-indigo-300/90 px-1 py-1">
-            Thinking...
-          </div>
+          <div className="text-xs text-indigo-300/90 px-1 py-1">Thinking...</div>
         )}
       </div>
 
